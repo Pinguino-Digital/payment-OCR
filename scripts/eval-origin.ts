@@ -21,12 +21,7 @@
 import 'reflect-metadata';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import {
-  GatewayTimeoutException,
-  Module,
-  ServiceUnavailableException,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { Module, UnprocessableEntityException } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { ConfigModule } from '../src/config/config.module';
 import { ExtractModule } from '../src/extract/extract.module';
@@ -61,22 +56,15 @@ const EXPECTED: Record<string, Expected> = {
 class EvalModule {}
 
 /** Corre la extracción devolviendo el DTO incluso si es ilegible (422 lleva el dto).
- *  Reintenta ante timeouts transitorios del proveedor (hasta `attempts` intentos). */
-async function runOne(svc: ExtractService, file: Buffer, attempts = 3): Promise<ExtractionDto> {
-  for (let i = 1; ; i++) {
-    try {
-      return await svc.extract(file, { template: 've_pago_movil', refDigits: 6, mimeType: 'image/jpeg' });
-    } catch (err) {
-      if (err instanceof UnprocessableEntityException) {
-        return err.getResponse() as ExtractionDto;
-      }
-      const transient =
-        err instanceof GatewayTimeoutException || err instanceof ServiceUnavailableException;
-      if (transient && i < attempts) {
-        continue; // timeout / 504 transitorio del proveedor: reintentar
-      }
-      throw err;
+ *  El reintento ante errores transitorios lo maneja el provider (OCR_MAX_ATTEMPTS). */
+async function runOne(svc: ExtractService, file: Buffer): Promise<ExtractionDto> {
+  try {
+    return await svc.extract(file, { template: 've_pago_movil', refDigits: 6, mimeType: 'image/jpeg' });
+  } catch (err) {
+    if (err instanceof UnprocessableEntityException) {
+      return err.getResponse() as ExtractionDto;
     }
+    throw err;
   }
 }
 

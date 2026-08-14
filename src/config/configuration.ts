@@ -5,6 +5,10 @@ export interface AppConfig {
     model: string;
     geminiApiKey: string | undefined;
     timeoutMs: number;
+    /** Intentos totales por request ante errores transitorios (timeout/429/5xx). 1 = sin reintento. */
+    maxAttempts: number;
+    /** Backoff base (ms) entre reintentos; crece linealmente por intento. */
+    retryBackoffMs: number;
     /** Solo modelos Gemini 3 (ej. gemini-flash-latest): 'low' | 'high'. Vacío = default del modelo. */
     thinkingLevel: string | undefined;
   };
@@ -22,6 +26,8 @@ export default (): AppConfig => ({
     model: process.env.OCR_MODEL || 'gemini-flash-lite-latest',
     geminiApiKey: process.env.GEMINI_API_KEY,
     timeoutMs: parseInt(process.env.OCR_TIMEOUT_MS || '30000', 10),
+    maxAttempts: parseInt(process.env.OCR_MAX_ATTEMPTS || '2', 10),
+    retryBackoffMs: parseInt(process.env.OCR_RETRY_BACKOFF_MS || '400', 10),
     thinkingLevel: process.env.OCR_THINKING_LEVEL || undefined,
   },
   apiKey: process.env.API_KEY,
