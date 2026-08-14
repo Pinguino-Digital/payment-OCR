@@ -14,3 +14,7 @@ npm-debug.log*
 .DS_Store
 .idea
 *.tsbuildinfo
+
+# fixtures locales del harness de eval (contienen PII: nombres, cédulas, teléfonos reales)
+/bancos
+/scripts/eval-expected*.json

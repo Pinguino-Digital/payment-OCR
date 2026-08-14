@@ -1,4 +1,12 @@
 /**
+ * Tipo de origen leído del comprobante:
+ * - 'account': cuenta bancaria origen.
+ * - 'phone': celular/teléfono origen.
+ * - 'name': nombre de quien paga (fallback cuando no hay cuenta ni teléfono, ej. Provincial).
+ */
+export type OriginType = 'account' | 'phone' | 'name' | null;
+
+/**
  * Salida cruda del Vision LLM, antes de normalizar/validar la referencia.
  * Todos los campos son opcionales/nullables: el modelo puede no leer alguno.
  */
@@ -10,10 +18,18 @@ export interface RawExtraction {
   date?: string | null;
   bank?: string | null;
   phone?: string | null;
-  /** Cuenta o teléfono ORIGEN tal cual aparece (suele venir enmascarado). */
+  /**
+   * ORIGEN del pago (quién paga) tal cual aparece: cuenta o teléfono (suele venir
+   * enmascarado), o el nombre del emisor si no hay cuenta/teléfono. Ver origin_type.
+   */
   origin?: string | null;
-  /** Qué tipo de origen se leyó: 'account' (cuenta origen) | 'phone' (celular origen). */
-  origin_type?: 'account' | 'phone' | null;
+  /** Cómo interpretar `origin`: 'account' | 'phone' | 'name'. */
+  origin_type?: OriginType;
+  /**
+   * Banco emisor/origen de los fondos tal cual aparece ("Banco Emisor", "Banco Origen
+   * de los Fondos"). Distinto de `bank`; alimenta `bancoOrigen` en conciliación.
+   */
+  origin_bank?: string | null;
   confidence?: number | null;
 }
 

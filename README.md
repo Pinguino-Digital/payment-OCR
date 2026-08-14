@@ -87,8 +87,11 @@ payment-ocr-service (NestJS)
   "amount": 742.81,
   "currency": "VES",              // o COP, etc.
   "date": "2026-07-28",
-  "bank": "BDV",
-  "phone": null,
+  "bank": "BDV",                 // banco del comprobante (la app que lo generó)
+  "phone": null,                 // teléfono DESTINO
+  "origin": "0102****8335",      // ORIGEN: cuenta/teléfono, o nombre si origin_type="name"
+  "origin_type": "account",      // "account" | "phone" | "name" | null
+  "origin_bank": null,           // banco emisor/origen de fondos → bancoOrigen (o null)
   "confidence": 0.98,
   "provider": "claude",
   "model": "claude-haiku-4-5",
@@ -97,6 +100,11 @@ payment-ocr-service (NestJS)
 ```
 
 Regla clave: el modelo devuelve la **referencia completa**; el servicio recorta los **últimos N** (`refDigits`) para casar con el match por sufijo del scraper. Validar `^\d{N}$` antes de devolver `legible:true`.
+
+Sobre el origen (para conciliación):
+- `origin` es el "quién paga" unificado entre bancos. Bancos como Provincial no muestran cuenta/teléfono de origen, solo el **nombre** del emisor: en ese caso `origin` es el nombre y `origin_type="name"`.
+- Distinguir `bank` (banco del comprobante) de `origin_bank` (banco de los fondos). Para el `bancoOrigen` de la conciliación usar `origin_bank ?? bank` y mapear el nombre a su código (ej. `0102`) del lado del cliente.
+- Mapear `origin → telefonoPagador` **solo** si `origin_type === "phone"`; nunca meter un `origin` de tipo `"name"` en un campo numérico.
 
 ### Interfaz de proveedor
 

@@ -72,6 +72,7 @@ export class ExtractService {
       phone: raw.phone ?? null,
       origin: raw.origin ?? null,
       origin_type: raw.origin_type ?? null,
+      origin_bank: raw.origin_bank ?? null,
       confidence: raw.confidence ?? null,
       provider: this.provider.name,
       model: this.provider.model,

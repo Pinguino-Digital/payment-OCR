@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import type { RawExtraction } from '../providers/ocr-provider.interface';
+import type { OriginType, RawExtraction } from '../providers/ocr-provider.interface';
 
 /** Contrato de salida normalizado, agnóstico de banco (ver README). */
 export class ExtractionDto {
@@ -35,17 +35,29 @@ export class ExtractionDto {
     nullable: true,
     example: '0102****7113',
     description:
-      'Cuenta o teléfono ORIGEN tal cual aparece en el comprobante (suele venir enmascarado).',
+      'ORIGEN del pago (quién paga) tal cual aparece: cuenta o teléfono (suele venir ' +
+      'enmascarado), o el nombre del emisor cuando origin_type === "name" (ej. Provincial).',
   })
   origin: string | null;
 
   @ApiProperty({
     nullable: true,
-    enum: ['account', 'phone'],
+    enum: ['account', 'phone', 'name'],
     example: 'account',
-    description: 'Tipo de origen leído: "account" (cuenta origen) o "phone" (celular origen).',
+    description:
+      'Cómo interpretar `origin`: "account" (cuenta origen), "phone" (celular origen) o ' +
+      '"name" (nombre de quien paga, cuando no hay cuenta ni teléfono).',
   })
-  origin_type: 'account' | 'phone' | null;
+  origin_type: OriginType;
+
+  @ApiProperty({
+    nullable: true,
+    example: 'BANCO EXTERIOR',
+    description:
+      'Banco emisor/origen de los fondos, distinto de `bank` (banco del comprobante). ' +
+      'Alimenta `bancoOrigen` en la conciliación.',
+  })
+  origin_bank: string | null;
 
   @ApiProperty({ nullable: true, example: 0.98, description: 'Confianza del modelo (0 a 1).' })
   confidence: number | null;
