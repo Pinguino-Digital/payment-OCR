@@ -28,8 +28,24 @@ export class ExtractionDto {
   @ApiProperty({ nullable: true, example: 'BDV' })
   bank: string | null;
 
-  @ApiProperty({ nullable: true, example: null })
+  @ApiProperty({ nullable: true, example: null, description: 'Teléfono destino, si aparece.' })
   phone: string | null;
+
+  @ApiProperty({
+    nullable: true,
+    example: '0102****7113',
+    description:
+      'Cuenta o teléfono ORIGEN tal cual aparece en el comprobante (suele venir enmascarado).',
+  })
+  origin: string | null;
+
+  @ApiProperty({
+    nullable: true,
+    enum: ['account', 'phone'],
+    example: 'account',
+    description: 'Tipo de origen leído: "account" (cuenta origen) o "phone" (celular origen).',
+  })
+  origin_type: 'account' | 'phone' | null;
 
   @ApiProperty({ nullable: true, example: 0.98, description: 'Confianza del modelo (0 a 1).' })
   confidence: number | null;

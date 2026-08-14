@@ -10,6 +10,10 @@ export interface RawExtraction {
   date?: string | null;
   bank?: string | null;
   phone?: string | null;
+  /** Cuenta o teléfono ORIGEN tal cual aparece (suele venir enmascarado). */
+  origin?: string | null;
+  /** Qué tipo de origen se leyó: 'account' (cuenta origen) | 'phone' (celular origen). */
+  origin_type?: 'account' | 'phone' | null;
   confidence?: number | null;
 }
 

@@ -26,6 +26,8 @@ const RESPONSE_SCHEMA = {
     date: { type: Type.STRING, nullable: true },
     bank: { type: Type.STRING, nullable: true },
     phone: { type: Type.STRING, nullable: true },
+    origin: { type: Type.STRING, nullable: true },
+    origin_type: { type: Type.STRING, nullable: true, enum: ['account', 'phone'] },
     confidence: { type: Type.NUMBER, nullable: true },
   },
   required: ['legible'],
