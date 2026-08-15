@@ -1,6 +1,5 @@
 import {
   Controller,
-  FileTypeValidator,
   Get,
   Inject,
   MaxFileSizeValidator,
@@ -82,10 +81,15 @@ export class ExtractController {
   extract(
     @UploadedFile(
       new ParseFilePipe({
-        validators: [
-          new MaxFileSizeValidator({ maxSize: MAX_IMAGE_BYTES }),
-          new FileTypeValidator({ fileType: /image\/(jpeg|png|webp|gif)/ }),
-        ],
+        // Solo validamos el tamaño aquí. NO usamos FileTypeValidator: en NestJS 11
+        // valida por magic-numbers del contenido real, y rechazaba (400) los
+        // screenshots del BDV nuevo que Android entrega como HEIC/HEIF/AVIF aun
+        // etiquetados image/jpeg — la causa #1 de "No pudimos procesar el
+        // comprobante". El árbitro real del formato es ImageService.normalize():
+        // sharp (con libheif) decodifica jpeg/png/webp/gif/avif/heic/heif y
+        // re-encoda a JPEG antes de Gemini, y lanza 400 solo si la imagen es
+        // genuinamente ilegible/corrupta.
+        validators: [new MaxFileSizeValidator({ maxSize: MAX_IMAGE_BYTES })],
       }),
     )
     file: Express.Multer.File,
