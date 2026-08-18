@@ -59,6 +59,23 @@ export class ExtractionDto {
   })
   origin_bank: string | null;
 
+  @ApiProperty({
+    nullable: true,
+    example: 'V-20923864',
+    description:
+      'Cédula/documento del ORDENANTE (quién paga), sección origen, tal cual aparece. ' +
+      'NUNCA la del destino/receptor. Ancla de identidad para billeteras (Ubii).',
+  })
+  origin_cedula: string | null;
+
+  @ApiProperty({
+    example: false,
+    description:
+      'true si la transacción se hizo desde la billetera Ubii (que "presta" el pago móvil ' +
+      'y muestra un teléfono/cuenta de origen que varía entre pagos).',
+  })
+  is_ubii: boolean;
+
   @ApiProperty({ nullable: true, example: 0.98, description: 'Confianza del modelo (0 a 1).' })
   confidence: number | null;
 

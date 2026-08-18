@@ -73,6 +73,8 @@ export class ExtractService {
       origin: raw.origin ?? null,
       origin_type: raw.origin_type ?? null,
       origin_bank: raw.origin_bank ?? null,
+      origin_cedula: raw.origin_cedula ?? null,
+      is_ubii: raw.is_ubii === true,
       confidence: raw.confidence ?? null,
       provider: this.provider.name,
       model: this.provider.model,

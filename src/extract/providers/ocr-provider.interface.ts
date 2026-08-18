@@ -30,6 +30,15 @@ export interface RawExtraction {
    * de los Fondos"). Distinto de `bank`; alimenta `bancoOrigen` en conciliación.
    */
   origin_bank?: string | null;
+  /**
+   * Cédula/documento del ORDENANTE (quién paga), en la sección origen del
+   * comprobante, tal cual aparece (ej. "V-20923864"). NUNCA la del destino/
+   * receptor. Ancla de identidad para billeteras (Ubii) que "prestan" el pago
+   * móvil y muestran un teléfono/cuenta de origen que varía entre pagos.
+   */
+  origin_cedula?: string | null;
+  /** true si la transacción se hizo desde la billetera Ubii. */
+  is_ubii?: boolean | null;
   confidence?: number | null;
 }
 

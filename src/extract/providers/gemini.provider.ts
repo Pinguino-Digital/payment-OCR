@@ -29,6 +29,8 @@ const RESPONSE_SCHEMA = {
     origin: { type: Type.STRING, nullable: true },
     origin_type: { type: Type.STRING, nullable: true, enum: ['account', 'phone', 'name'] },
     origin_bank: { type: Type.STRING, nullable: true },
+    origin_cedula: { type: Type.STRING, nullable: true },
+    is_ubii: { type: Type.BOOLEAN, nullable: true },
     confidence: { type: Type.NUMBER, nullable: true },
   },
   required: ['legible'],
