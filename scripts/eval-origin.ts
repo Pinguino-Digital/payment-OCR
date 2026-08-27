@@ -46,6 +46,9 @@ const EXPECTED: Record<string, Expected> = {
   'bancamiga.jpeg': { originType: null, originPresent: false },
   'bancaribe.jpeg': { originType: 'phone', originPresent: true },
   'banco-del-tesoro.jpeg': { originType: null, originPresent: false },
+  // BDT: comprobante de salida SOLO con datos del destino (teléfono + RIF del receptor).
+  // No hay origen del pagador → origin null; el modelo NO debe copiar el destino como origen.
+  'banco-digital-de-los-trabajadores.jpg': { originType: null, originPresent: false },
   'banco-nacional-de-credito-BNC.jpeg': { originType: 'account', originPresent: true },
   'banco-nacional-de-credito-BNC-2.jpeg': { originType: 'account', originPresent: true },
   'exterior.jpeg': { originType: 'phone', originPresent: true, originBankPresent: true },
