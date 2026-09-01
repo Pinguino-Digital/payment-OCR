@@ -38,6 +38,7 @@ const SEED_FIELDS = [
   'currency',
   'date',
   'bank',
+  'bank_code',
   'phone',
   'origin_type',
   'origin_bank',

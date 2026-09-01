@@ -88,6 +88,7 @@ payment-ocr-service (NestJS)
   "currency": "VES",              // o COP, etc.
   "date": "2026-07-28",
   "bank": "BDV",                 // banco del comprobante (la app que lo generó)
+  "bank_code": "0102",           // código oficial 4 díg. derivado de bank/origin_bank (o null)
   "phone": null,                 // teléfono DESTINO
   "origin": "0102****8335",      // ORIGEN: cuenta/teléfono, o nombre si origin_type="name"
   "origin_type": "account",      // "account" | "phone" | "name" | null
@@ -103,7 +104,7 @@ Regla clave: el modelo devuelve la **referencia completa**; el servicio recorta 
 
 Sobre el origen (para conciliación):
 - `origin` es el "quién paga" unificado entre bancos. Bancos como Provincial no muestran cuenta/teléfono de origen, solo el **nombre** del emisor: en ese caso `origin` es el nombre y `origin_type="name"`.
-- Distinguir `bank` (banco del comprobante) de `origin_bank` (banco de los fondos). Para el `bancoOrigen` de la conciliación usar `origin_bank ?? bank` y mapear el nombre a su código (ej. `0102`) del lado del cliente.
+- Distinguir `bank` (banco del comprobante) de `origin_bank` (banco de los fondos). Para el `bancoOrigen` de la conciliación usar `origin_bank ?? bank`. El servicio ya devuelve el código oficial del banco en `bank_code` (derivado de `bank`, con fallback a `origin_bank`), así que el cliente puede usarlo directo en vez de mapear el nombre él mismo.
 - Mapear `origin → telefonoPagador` **solo** si `origin_type === "phone"`; nunca meter un `origin` de tipo `"name"` en un campo numérico.
 
 ### Interfaz de proveedor
@@ -188,6 +189,38 @@ Sin parser por banco: el LLM maneja cualquier layout (BDV, Banesco, Mercantil, P
 4. **Integración VE (local)**: app en local, modo VE, seleccionar captura → "leído ✓" → enviar sin tipear → confirmar que `enqueue_recharge_validation` recibe la referencia correcta y entra a `validating`.
 5. **Fallback**: forzar `legible:false` (imagen borrosa) → aparece input manual y el envío a mano sigue funcionando.
 6. **Métrica objetivo**: tras desplegar, medir la caída de `bank_api_error_404` sobre el total (query de `payment_info->>'fallback_reason'`).
+
+---
+
+## Evaluación y casos fallidos
+
+No hay un "modelo que aprende solo" (fine-tuning continuo): en pagos eso es caro, difícil de
+auditar y propenso a regresiones silenciosas. El equivalente que **sí** mejora resultados es un
+ciclo de datos: capturar cada lectura equivocada como caso de regresión, medir precisión por
+campo y usar eso para iterar el **prompt** (`prompt.registry.ts`), no para reentrenar.
+
+Las capturas reales (`bancos/`) y sus valores esperados (`scripts/eval-expected.json`) contienen
+PII → **ambos están gitignoreados**; viven solo en tu disco. Los scripts sí se versionan.
+
+**Dos harness, distinta profundidad:**
+
+- `npm run eval:origin` — smoke test **versionado, sin PII**: solo flags de origen
+  (`origin_type`, presencia de `origin`/`origin_bank`) con esperados hardcodeados en el script.
+- `npm run eval` — evaluación **field-level, local**: compara campo por campo (reference, amount,
+  date, cédula, `is_ubii`…) contra `scripts/eval-expected.json`, con tolerancias y normalización
+  (cédula sin puntos/guiones, amount ±0.01). Imprime **precisión por campo** (peores primero) →
+  te dice dónde está flojo el modelo y dónde tocar el prompt.
+
+**Loop de captura de un caso fallido** (cuando ves una lectura mala en producción):
+
+1. Guardá la captura en `bancos/` (ej. `bancos/banesco-nuevo.jpeg`).
+2. `npm run eval:add -- banesco-nuevo.jpeg` → corre la extracción real y siembra una entrada en
+   `scripts/eval-expected.json` con lo que el modelo leyó hoy, marcada `"_verify"`.
+3. Abrí el JSON, **corregí a mano** los campos equivocados (esa es la "verdad") y borrá `_verify`.
+4. `npm run eval` → el caso queda como test de regresión permanente.
+
+Solo declarás en el JSON los campos que querés asegurar; los ausentes no se evalúan. La verdad de
+`reference` además es verificable río abajo: la conciliación (API BDV) confirma el match por sufijo.
 
 ---
 

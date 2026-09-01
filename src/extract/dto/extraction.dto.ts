@@ -61,6 +61,15 @@ export class ExtractionDto {
 
   @ApiProperty({
     nullable: true,
+    example: '0102',
+    description:
+      'Código oficial de 4 dígitos del banco, derivado en el servidor a partir de ' +
+      '`bank` (o `origin_bank` si `bank` no mapea). null si el banco no se identifica.',
+  })
+  bank_code: string | null;
+
+  @ApiProperty({
+    nullable: true,
     example: 'V-20923864',
     description:
       'Cédula/documento del ORDENANTE (quién paga), sección origen, tal cual aparece. ' +

@@ -5,6 +5,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { ImageService } from './image.service';
+import { bankCodeFromName } from './banks/venezuela-banks';
 import {
   OCR_PROVIDER,
   type OcrProvider,
@@ -69,6 +70,7 @@ export class ExtractService {
       currency: raw.currency ?? null,
       date: raw.date ?? null,
       bank: raw.bank ?? null,
+      bank_code: bankCodeFromName(raw.bank) ?? bankCodeFromName(raw.origin_bank),
       phone: raw.phone ?? null,
       origin: raw.origin ?? null,
       origin_type: raw.origin_type ?? null,

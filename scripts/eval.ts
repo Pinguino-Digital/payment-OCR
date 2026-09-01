@@ -80,6 +80,7 @@ const FIELDS: Record<string, FieldSpec> = {
   is_ubii: { cmp: eqBool, weight: 2 },
   currency: { cmp: normText, weight: 1 },
   bank: { cmp: normText, weight: 1 },
+  bank_code: { cmp: eq, weight: 1 }, // string de 4 dígitos, match exacto
   origin_bank: { cmp: normText, weight: 1 },
   phone: { cmp: normDigits, weight: 1 },
 };
