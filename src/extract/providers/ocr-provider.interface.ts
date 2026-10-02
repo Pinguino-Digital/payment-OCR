@@ -16,6 +16,13 @@ export interface RawExtraction {
   amount?: number | null;
   currency?: string | null;
   date?: string | null;
+  /**
+   * Fecha tal cual aparece en el comprobante (ej. "01/10/2026"), sin reinterpretar.
+   * El servidor la parsea con el DÍA primero (ver venezuela-date.ts) y es la ÚNICA fuente
+   * del `date` de la respuesta: `date` (abajo) es la conversión del modelo, que tiende a
+   * leer la fecha en formato americano, y queda solo en `raw` para depurar.
+   */
+  date_text?: string | null;
   bank?: string | null;
   phone?: string | null;
   /**

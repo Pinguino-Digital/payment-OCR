@@ -22,7 +22,14 @@ export class ExtractionDto {
   @ApiProperty({ nullable: true, example: 'VES' })
   currency: string | null;
 
-  @ApiProperty({ nullable: true, example: '2026-07-28', description: 'Fecha ISO (YYYY-MM-DD).' })
+  @ApiProperty({
+    nullable: true,
+    example: '2026-07-28',
+    description:
+      'Fecha ISO (YYYY-MM-DD). Se parsea en el servidor desde la fecha literal del ' +
+      'comprobante con el DÍA primero (DD/MM/YYYY). null si no se puede leer, si es ' +
+      'futura o si tiene más de OCR_DATE_MAX_AGE_DAYS días (30 por defecto).',
+  })
   date: string | null;
 
   @ApiProperty({ nullable: true, example: 'BDV' })

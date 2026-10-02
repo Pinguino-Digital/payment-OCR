@@ -61,6 +61,9 @@ async function main() {
     process.exit(1);
   }
 
+  // Las capturas de bancos/ son viejas: sin esto el chequeo de antigüedad las dejaría en
+  // date=null. Va antes de crear el contexto, que es cuando Nest lee la config.
+  process.env.OCR_DATE_MAX_AGE_DAYS = '0';
   const app = await NestFactory.createApplicationContext(SeedModule, { logger: ['error'] });
   const svc = app.get(ExtractService);
 

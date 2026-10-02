@@ -86,7 +86,7 @@ payment-ocr-service (NestJS)
   "full_reference": "0677222083606",
   "amount": 742.81,
   "currency": "VES",              // o COP, etc.
-  "date": "2026-07-28",
+  "date": "2026-07-28",          // ISO; el comprobante se lee DD/MM/YYYY (día primero), parseado en el servidor
   "bank": "BDV",                 // banco del comprobante (la app que lo generó)
   "bank_code": "0102",           // código oficial 4 díg. derivado de bank/origin_bank (o null)
   "phone": null,                 // teléfono DESTINO

@@ -17,7 +17,8 @@
     "eval": "ts-node scripts/eval.ts",
     "eval:origin": "ts-node scripts/eval-origin.ts",
     "eval:add": "ts-node scripts/add-case.ts",
-    "test:banks": "ts-node scripts/test-bank-codes.ts"
+    "test:banks": "ts-node scripts/test-bank-codes.ts",
+    "test:dates": "ts-node scripts/test-date.ts"
   },
   "dependencies": {
     "@google/genai": "^1.9.0",

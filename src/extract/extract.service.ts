@@ -4,8 +4,10 @@ import {
   Logger,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { ImageService } from './image.service';
 import { bankCodeFromName } from './banks/venezuela-banks';
+import { isoDateFromText, plausiblePaymentDate } from './dates/venezuela-date';
 import {
   OCR_PROVIDER,
   type OcrProvider,
@@ -23,11 +25,15 @@ export interface ExtractParams {
 @Injectable()
 export class ExtractService {
   private readonly logger = new Logger(ExtractService.name);
+  private readonly dateMaxAgeDays: number;
 
   constructor(
     private readonly images: ImageService,
     @Inject(OCR_PROVIDER) private readonly provider: OcrProvider,
-  ) {}
+    config: ConfigService,
+  ) {
+    this.dateMaxAgeDays = config.get<number>('ocr.dateMaxAgeDays') ?? 30;
+  }
 
   async extract(file: Buffer, params: ExtractParams): Promise<ExtractionDto> {
     const image = await this.images.normalize(file);
@@ -68,7 +74,9 @@ export class ExtractService {
       full_reference: fullDigits || null,
       amount: raw.amount ?? null,
       currency: raw.currency ?? null,
-      date: raw.date ?? null,
+      // Solo la fecha literal, parseada con el día primero. NO hay respaldo a `raw.date`:
+      // es la conversión del modelo, la que invierte día/mes. Mejor null que una fecha mala.
+      date: plausiblePaymentDate(isoDateFromText(raw.date_text), this.dateMaxAgeDays),
       bank: raw.bank ?? null,
       bank_code: bankCodeFromName(raw.bank) ?? bankCodeFromName(raw.origin_bank),
       phone: raw.phone ?? null,

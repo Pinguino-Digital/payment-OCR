@@ -24,6 +24,7 @@ const RESPONSE_SCHEMA = {
     amount: { type: Type.NUMBER, nullable: true },
     currency: { type: Type.STRING, nullable: true },
     date: { type: Type.STRING, nullable: true },
+    date_text: { type: Type.STRING, nullable: true },
     bank: { type: Type.STRING, nullable: true },
     phone: { type: Type.STRING, nullable: true },
     origin: { type: Type.STRING, nullable: true },
