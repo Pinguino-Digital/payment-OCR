@@ -1,240 +1,433 @@
 # payment-ocr-service
 
-Microservicio de OCR de comprobantes de pago, **reutilizable** entre proyectos (Node.js + TypeScript). Dada la imagen de un comprobante, devuelve datos de pago **estructurados** (`{ referencia, monto, fecha, banco, … }`) usando un **Vision LLM**, detrás de una API estable y **agnóstica de proveedor**.
+A reusable microservice that reads **Venezuelan payment receipts** (screenshots of *pago móvil* and bank
+transfers) and turns them into **structured, machine-verifiable payment data**: reference number, amount,
+date, paying bank (with its official 4-digit code), payer account/phone/ID, and more.
 
-> Estado: **plan / diseño**. Este documento es la especificación para construirlo. Hermano de `bank_scraping-main`, `ocr-col`, `lottery-scrapper`.
-
----
-
-## Contexto y motivación
-
-La queja #1 de soporte de Torneo Mental VE (~35% de las conversaciones) es **"pagué y no se refleja / queda pendiente"**. El mecanismo lo explica: el usuario **tipea a mano los últimos 6 dígitos** de la referencia del pago móvil, y el scraper bancario (`bank_scraping-main`) hace **match por sufijo** (`referencia LIKE '%123456'` + fecha). **Un dígito mal ⇒ no hay match ⇒ `bank_api_error_404` ⇒ revisión manual.**
-
-Evidencia (30 días, prod VE): **3.012 auto-aprobadas** vs **~517 a manual**, de las cuales `bank_api_error_404` = **355** (69 nunca recuperadas ni por un humano). Leer la referencia directo de la **captura que el usuario ya sube** elimina esa clase de error.
-
-En vez de incrustar el OCR en cada proyecto, se crea un **microservicio reutilizable**.
-
-**Por qué un servicio aparte:**
-- **Reutilizable** entre proyectos: Torneo Mental **VE** (pago móvil), **CO** (hoy usa un webhook n8n de Forttu), y futuros proyectos/países.
-- **Un solo lugar** para gestionar proveedor LLM, claves, prompts, versiones y costo.
-- **Agnóstico de proveedor**: cambiar Claude Haiku ↔ Gemini Flash-Lite ↔ Tesseract detrás de un único endpoint, por configuración.
-- Ya existe precedente in-house en NestJS/TypeScript (`ocr-col`, hoy Tesseract + parser por-recibo) — este servicio lo generaliza con un proveedor Vision-LLM **sin parser por banco**.
-
-**El scraper bancario sigue siendo la validación autoritativa.** Si el OCR lee mal, el match falla ⇒ cae a manual, **igual que hoy** — nunca peor.
+It is built with **Node.js + TypeScript (NestJS)** and uses a **Vision LLM** (Google Gemini today) behind a
+stable, **provider-agnostic** HTTP API. No per-bank parsers: one endpoint handles any bank's receipt layout.
 
 ---
 
-## Stack
+## Table of contents
 
-- **Node.js 20 + TypeScript**, framework **NestJS** (consistente con `ocr-col`; guards, throttler y DI listos). Alternativa ligera: Fastify — se elige NestJS por reutilizar patrón in-house.
-- **`sharp`** para reescalar/normalizar la imagen antes de mandarla al LLM (baja tokens/latencia/costo).
-- **SDKs**: `@anthropic-ai/sdk` (Claude), `@google/genai` (Gemini). Providers detrás de una interfaz común.
-- **Docker** + deploy en **Railway** (igual que `bank_scraping-main`). Stateless, escalable horizontalmente.
-- Opcional: **Prisma** para auditar extracciones (como `ocr-col`).
-
----
-
-## Motor y costo (con volumen real de VE)
-
-VE lleva **3.532 comprobantes en ~19 días** (~186/día ⇒ **~5.600 imágenes/mes** hoy; el proyecto no tiene ni un mes y crece). Cada extracción ≈ **~1.900 tokens de entrada** (imagen ~1.500-1.600 + prompt ~300) y **~150 de salida**:
-
-| Modelo | Precio in/out (por 1M) | Costo/imagen | ~5.600/mes (hoy) | ~20k/mes (crecimiento) |
-|---|---|---|---|---|
-| Claude Haiku 4.5 (`claude-haiku-4-5`) | $1 / $5 | ~$0,0027 | **~$15/mes** | ~$53/mes |
-| Gemini 2.5 Flash-Lite | $0,10 / $0,40 | ~$0,0003 | **~$1,5/mes** | ~$5/mes |
-| GPT-4o-mini | $0,15 / $0,60 | ~$0,0004 | **~$2/mes** | ~$7,5/mes |
-
-**El costo es trivial** ($2-15/mes hoy). El criterio de elección es **precisión sobre capturas de bancos VE**, no dinero. El servicio soporta ambos y se elige por config; se recomienda un **bake-off** con 15-20 capturas reales (BDV, Banesco, Mercantil, wallets) antes de fijar el default.
-
-> Nota: Gemini Flash-Lite factura imágenes por *tiles* (suele salir aún más barato); GPT-4o-mini aplica un multiplicador de tokens de imagen más alto (suele salir algo más caro). Reescalar con `sharp` baja el costo en todos.
+- [The problem](#the-problem)
+- [How this project solves it](#how-this-project-solves-it)
+- [What it does — and what it does not](#what-it-does--and-what-it-does-not)
+- [Architecture](#architecture)
+- [API](#api)
+- [Output contract](#output-contract)
+- [Getting started](#getting-started)
+- [Configuration](#configuration)
+- [Evaluation and regression testing](#evaluation-and-regression-testing)
+- [Cost](#cost)
+- [Security and privacy](#security-and-privacy)
+- [Integrating it in a client project](#integrating-it-in-a-client-project)
+- [Roadmap](#roadmap)
 
 ---
 
-## Arquitectura
+## The problem
+
+### Payments in Venezuela are proven with a screenshot
+
+In Venezuela most everyday digital payments go through **pago móvil** (instant interbank mobile payments)
+and bank transfers in bolívares (VES). Whenever someone pays a business — an online store, a delivery
+service, a subscription, a game top-up — the standard "proof of payment" is the same: **the payer takes a
+screenshot of the receipt in their banking app and sends it** (over WhatsApp, an upload form, email…).
+
+The business then has to answer one question: *did this payment really arrive?*
+
+### There is no tool to validate those receipts
+
+There is no product, public API or common standard in Venezuela that takes a payment receipt and tells
+you whether it is real and what it contains:
+
+- **Every bank formats its receipt differently.** Banco de Venezuela, Banesco, Mercantil, Provincial, BNC,
+  Bancamiga, Banco del Tesoro, Banco Digital de los Trabajadores, wallets such as Ubii… each one has its own
+  layout, its own labels ("Referencia", "Número de operación", "Nro. de confirmación"…), its own way of
+  writing dates and amounts, and its own way of masking accounts and phone numbers. Layouts also change
+  whenever a bank ships a new app version.
+- **Banks don't offer a "verify this receipt" service.** At best, a business can query *its own* account
+  movements (through online-banking scraping or, for a few banks, a conciliation API), and then has to match
+  a movement against the receipt **by hand**.
+- **Generic OCR is not enough.** Classic OCR returns a blob of text; it does not know which of the many
+  numbers on the screen is the reference, which is the amount, whether `01/10/2026` is October 1st or
+  January 10th (Venezuela writes dates **day first**), or whether a phone number belongs to the payer or to
+  the recipient. Writing and maintaining a hand-made parser per bank does not scale.
+- **Screenshots are easy to fake or reuse.** An edited image or a receipt sent twice looks exactly like a
+  legitimate one to the human reviewing it.
+
+### The result: manual, error-prone verification
+
+So in practice businesses verify payments **manually**: someone opens the screenshot, reads the reference
+and the amount, logs into the bank, and looks for a matching movement. Or they ask the customer to **type**
+the reference number themselves, which moves the error to the customer's side.
+
+We measured this in production on a real-money platform in Venezuela (Torneo Mental VE). The #1 support
+complaint — about **35% of all conversations** — was *"I paid and it's not showing up / it's stuck as
+pending."* The cause was mechanical: users typed the last 6 digits of their *pago móvil* reference by hand,
+and the bank-reconciliation backend matched them by suffix (`reference LIKE '%123456'` + date). **One wrong
+digit ⇒ no match ⇒ manual review.**
+
+Over 30 days: **3,012 top-ups were auto-approved** while **~517 fell to manual review**; **355** of those
+were "reference not found at the bank" errors, and **69 were never resolved, not even by a human**.
+
+---
+
+## How this project solves it
+
+**payment-ocr-service turns the receipt the customer already uploads into structured data that can be
+matched automatically against the bank.**
 
 ```
-Proyecto consumidor (Torneo Mental VE/CO, otros)
-        │  POST /v1/extract  (imagen + x-api-key + país/template)
+  Customer's receipt screenshot                Structured data                    Validation
+ ┌──────────────────────────────┐        ┌─────────────────────────┐      ┌──────────────────────────┐
+ │  Pago Móvil exitoso          │        │ reference:  "083606"     │      │ Bank scraper / BDV       │
+ │  Ref: 0677222083606          │  OCR   │ amount:     742.81 VES   │ ───▶ │ conciliation API looks   │
+ │  Monto: Bs. 742,81           │ ─────▶ │ date:       2026-07-28   │      │ up the movement: matched │
+ │  Fecha: 28/07/2026           │        │ bank_code:  "0102"       │      │ ⇒ auto-approve           │
+ │  Origen: 0102****8335  ...   │        │ origin:     0102****8335 │      │ not found ⇒ manual review│
+ └──────────────────────────────┘        └─────────────────────────┘      └──────────────────────────┘
+```
+
+Concretely:
+
+1. **No more typing.** The reference is read directly from the image, so the "one wrong digit" class of
+   errors disappears. The customer just uploads the screenshot they already have.
+2. **Any bank, no per-bank parser.** A Vision LLM reads the receipt the way a human would, guided by a
+   Venezuela-specific prompt that encodes the domain rules (origin vs. destination side of the receipt,
+   masked accounts, the Ubii wallet, day-first dates…). New layouts usually work without code changes.
+3. **Data ready for reconciliation.** The service returns exactly what a bank lookup needs: the reference
+   (full and trimmed to the last *N* digits for suffix matching), amount, date, paying bank with its
+   **official 4-digit bank code** (`0102`, `0134`, `0191`…), and the payer's account / phone / national ID.
+4. **Deterministic guardrails around the LLM.** The model only *reads*; the server *decides*:
+   - the reference must match `^\d{N}$` or the response is `legible: false` — the model is told never to
+     invent or complete digits;
+   - the date is re-parsed on the server from the literal text, **always day-first**, and discarded if it
+     is in the future or older than a configurable window (catches day/month swaps);
+   - the bank code is derived from a fixed catalog of the 25 active Venezuelan banks, never generated by the
+     model, so it can't hallucinate a code.
+5. **Safe failure.** If the receipt is unreadable the service answers **422** with `legible: false`, and the
+   client falls back to its existing manual flow. If the OCR misreads a digit, the bank lookup simply finds
+   no match and the payment goes to manual review — **exactly as before, never worse**.
+6. **Reusable across projects.** One service, one place to manage the provider, API keys, prompts and cost,
+   shared by every app that needs to accept Venezuelan payments.
+
+---
+
+## What it does — and what it does not
+
+| It does | It does not |
+|---|---|
+| Read any Venezuelan bank receipt and extract its data | Prove on its own that a payment happened |
+| Normalize the data (digits-only reference, ISO date, official bank code) | Talk to banks or move money |
+| Flag unreadable receipts so the client can fall back to manual input | Store images or payment data (it is stateless) |
+| Give you everything needed to look the payment up at the bank | Detect a doctored screenshot by itself |
+
+**The bank remains the source of truth.** This service removes the manual reading/typing step and feeds a
+reconciliation backend (e.g. a bank scraper or the Banco de Venezuela conciliation API) with clean data. An
+edited or reused screenshot will still fail the bank lookup (no matching movement, or a reference that was
+already used), which is exactly where fraud must be caught.
+
+---
+
+## Architecture
+
+```
+Client project (any app that accepts Venezuelan payments)
+        │  POST /v1/extract   multipart "file" + x-api-key + ?template=&refDigits=
         ▼
 payment-ocr-service (NestJS)
-  ├─ ApiKeyGuard (x-api-key por cliente)  + Throttler (rate limit)
-  ├─ ImagePipe: sharp → normaliza/reescala/valida (mime, tamaño)
-  ├─ ExtractionService
-  │     └─ OcrProvider (interfaz)  ── config OCR_PROVIDER ──▶
-  │           ├─ ClaudeVisionProvider   (Haiku 4.5, tool_use/JSON estricto)
-  │           ├─ GeminiVisionProvider   (2.5 Flash-Lite, responseSchema)
-  │           └─ TesseractProvider      (reusa ocr-col; fallback offline)
-  ├─ PromptRegistry: plantilla por `template` (ve_pago_movil, co_nequi, generic)
-  └─ (opcional) AuditRepo (Prisma): request meta, tokens, costo, confidence
+  ├─ ApiKeyGuard ............ x-api-key header, constant-time comparison
+  ├─ ImageService ........... sharp: auto-rotate (EXIF), downscale, re-encode to JPEG
+  │                           tolerates truncated JPEGs; HEIC/HEVC fallback via heic-convert
+  ├─ ExtractService
+  │     ├─ OcrProvider (interface) ── GeminiVisionProvider (JSON schema, temperature 0,
+  │     │                              per-attempt hard timeout, retries on timeout/429/5xx)
+  │     ├─ PromptRegistry ............ prompt per template (ve_pago_movil, generic)
+  │     └─ normalize()
+  │           ├─ reference trimming + ^\d{N}$ validation  → legible
+  │           ├─ venezuela-date.ts ...... day-first parsing + plausibility window
+  │           └─ venezuela-banks.ts ..... bank name → official 4-digit code
+  └─ Swagger UI at /api/docs
 ```
 
-### API
+### Project layout
 
-- `POST /v1/extract`
-  - **Body**: `multipart/form-data` con `image`, o JSON `{ imageBase64, mimeType }`.
-  - **Query/campos**: `template` (`ve_pago_movil` | `co_nequi` | `generic`), `refDigits` (opcional, ej. 6 → recorta el sufijo).
-  - **Header**: `x-api-key`.
-  - **200**: contrato normalizado (abajo). **422** si `legible=false`. **4xx** auth/validación.
-- `GET /health` → `{ status, provider, model }`.
+```
+src/
+  main.ts                          bootstrap: helmet, CORS, validation, Swagger; refuses to start without API_KEY
+  config/configuration.ts          typed env configuration
+  common/guards/api-key.guard.ts   x-api-key auth
+  extract/
+    extract.controller.ts          GET /health, POST /v1/extract
+    extract.service.ts             orchestration + normalization of the model output
+    image.service.ts               image normalization (sharp / heic-convert)
+    providers/
+      ocr-provider.interface.ts    provider-agnostic contract
+      gemini.provider.ts           Gemini Vision implementation
+    prompt/prompt.registry.ts      prompts per template
+    banks/venezuela-banks.ts       official bank catalog + name → code mapper
+    dates/venezuela-date.ts        day-first date parser + plausibility check
+    dto/                           request/response DTOs
+scripts/                           dev tooling: eval harnesses, unit checks, cost from logs
+```
 
-### Contrato de salida (normalizado, agnóstico de banco)
+### Provider interface
+
+```ts
+interface OcrProvider {
+  readonly name: string;
+  readonly model: string;
+  extract(image: Buffer, opts: { template: string; mimeType: string }): Promise<OcrProviderResult>;
+}
+```
+
+Gemini is the only implementation today. Adding another provider (Claude, OpenAI, an offline Tesseract
+fallback…) means implementing this interface and switching the `OCR_PROVIDER` binding in
+`extract.module.ts` — clients don't change.
+
+---
+
+## API
+
+Interactive documentation (Swagger UI) is served at **`/api/docs`**.
+
+### `POST /v1/extract`
+
+Extracts structured data from a payment receipt image.
+
+- **Auth:** header `x-api-key: <API_KEY>`
+- **Body:** `multipart/form-data` with a single field **`file`** (JPEG, PNG, WebP, GIF, AVIF, HEIC/HEIF —
+  the format is detected from the content, not from the declared MIME type). Max size: `MAX_IMAGE_MB`.
+- **Query parameters:**
+
+  | Param | Default | Description |
+  |---|---|---|
+  | `template` | `ve_pago_movil` | Prompt template: `ve_pago_movil` (Venezuelan receipts) or `generic` |
+  | `refDigits` | `6` | How many trailing digits of the reference to return in `reference` (4–20) |
+
+- **Responses:**
+
+  | Status | Meaning |
+  |---|---|
+  | `200` | Receipt read; body is the [output contract](#output-contract) with `legible: true` |
+  | `400` | Invalid request, file larger than `MAX_IMAGE_MB`, or image could not be decoded (corrupt file) |
+  | `401` | Missing or invalid `x-api-key` |
+  | `422` | Receipt unreadable: same body with `legible: false` — fall back to manual input |
+  | `503` | OCR provider error (or `GEMINI_API_KEY` not configured) |
+  | `504` | OCR provider timed out after all retry attempts |
+
+```bash
+curl -X POST "http://localhost:3000/v1/extract?template=ve_pago_movil&refDigits=6" \
+  -H "x-api-key: $API_KEY" \
+  -F "file=@receipt.jpg"
+```
+
+### `GET /health`
+
+```json
+{ "status": "ok", "provider": "gemini", "model": "gemini-flash-lite-latest" }
+```
+
+---
+
+## Output contract
+
+Normalized and bank-agnostic:
 
 ```jsonc
 {
   "legible": true,
-  "reference": "083606",          // recorte de refDigits (últimos N)
-  "full_reference": "0677222083606",
+  "reference": "083606",             // last refDigits digits of full_reference (suffix matching)
+  "full_reference": "0677222083606", // full reference / operation number, digits only
   "amount": 742.81,
-  "currency": "VES",              // o COP, etc.
-  "date": "2026-07-28",          // ISO; el comprobante se lee DD/MM/YYYY (día primero), parseado en el servidor
-  "bank": "BDV",                 // banco del comprobante (la app que lo generó)
-  "bank_code": "0102",           // código oficial 4 díg. derivado de bank/origin_bank (o null)
-  "phone": null,                 // teléfono DESTINO
-  "origin": "0102****8335",      // ORIGEN: cuenta/teléfono, o nombre si origin_type="name"
-  "origin_type": "account",      // "account" | "phone" | "name" | null
-  "origin_bank": null,           // banco emisor/origen de fondos → bancoOrigen (o null)
-  "confidence": 0.98,
-  "provider": "claude",
-  "model": "claude-haiku-4-5",
-  "raw": { /* respuesta cruda del modelo para depurar */ }
+  "currency": "VES",
+  "date": "2026-07-28",              // ISO date, parsed server-side day-first; null if implausible
+  "bank": "BDV",                     // payer's bank (the app that issued the receipt), NOT the recipient's
+  "bank_code": "0102",               // official 4-digit code derived from bank (fallback: origin_bank)
+  "phone": null,                     // DESTINATION phone, if shown
+  "origin": "0102****8335",          // who PAID: account or phone as shown (masked), or a name
+  "origin_type": "account",          // "account" | "phone" | "name" | null
+  "origin_bank": "BANCO DE VENEZUELA", // bank the funds came from, when labeled on the receipt
+  "origin_cedula": "V-20923864",     // payer's national ID (never the recipient's)
+  "is_ubii": false,                  // true if the payment was made from the Ubii wallet
+  "confidence": 0.98,                // model's confidence in the reference (0–1)
+  "provider": "gemini",
+  "model": "gemini-flash-lite-latest",
+  "raw": { /* raw model output, for debugging */ }
 }
 ```
 
-Regla clave: el modelo devuelve la **referencia completa**; el servicio recorta los **últimos N** (`refDigits`) para casar con el match por sufijo del scraper. Validar `^\d{N}$` antes de devolver `legible:true`.
+### Field notes
 
-Sobre el origen (para conciliación):
-- `origin` es el "quién paga" unificado entre bancos. Bancos como Provincial no muestran cuenta/teléfono de origen, solo el **nombre** del emisor: en ese caso `origin` es el nombre y `origin_type="name"`.
-- Distinguir `bank` (banco del comprobante) de `origin_bank` (banco de los fondos). Para el `bancoOrigen` de la conciliación usar `origin_bank ?? bank`. El servicio ya devuelve el código oficial del banco en `bank_code` (derivado de `bank`, con fallback a `origin_bank`), así que el cliente puede usarlo directo en vez de mapear el nombre él mismo.
-- Mapear `origin → telefonoPagador` **solo** si `origin_type === "phone"`; nunca meter un `origin` de tipo `"name"` en un campo numérico.
-
-### Interfaz de proveedor
-
-```ts
-interface OcrProvider {
-  extract(image: Buffer, opts: { template: string; mimeType: string }): Promise<Extraction>;
-}
-```
-
-`ClaudeVisionProvider` usa salida estructurada (tool_use con schema o JSON estricto) y `sharp` ya normalizó la imagen. `GeminiVisionProvider` usa `responseSchema`. Selección por `OCR_PROVIDER`; se puede A/B por `?provider=`.
-
-> Antes de escribir el llamado a la API de Claude, invocar la skill `claude-api` para confirmar el id de modelo vigente y la forma exacta del request de visión (Messages API, imagen como bloque `image` base64, salida estructurada).
-
-### Prompt (por plantilla)
-
-Prompt genérico "extrae los campos de un comprobante de pago" + variante por país. Ej. VE:
-
-> *"Comprobante de **pago móvil venezolano**. Devuelve referencia/operación completa (dígitos), monto en Bs, fecha, banco emisor. Si no puedes leer la referencia con claridad, `legible:false`."*
-
-Sin parser por banco: el LLM maneja cualquier layout (BDV, Banesco, Mercantil, Provincial, BNC, wallets…).
+- **`reference` vs `full_reference`.** The model returns the full reference; the server keeps only digits
+  and trims the last `refDigits`. `legible` is `true` only if the model marked the receipt as legible **and**
+  the trimmed reference matches `^\d{refDigits}$`. When `legible` is `false`, `reference` is `null`.
+- **`date`.** Venezuelan receipts write dates as `DD/MM/YYYY`. Models tend to read `01/10/2026` as
+  January 10th, so the server ignores the model's own conversion: it asks for the literal text
+  (`date_text`) and parses it **day-first** (numeric formats, 2-digit years, and Spanish month names such
+  as `1 oct. 2026`). Dates in the future or older than `OCR_DATE_MAX_AGE_DAYS` (Caracas time) become `null` —
+  a missing date is better than a wrong one.
+- **`bank` vs `origin_bank`.** `bank` is the bank whose app produced the receipt (the payer's bank);
+  `origin_bank` is the bank of the funds when the receipt labels it explicitly ("Banco Emisor", "Banco
+  Origen"…). For a conciliation `bancoOrigen` field, use `bank_code` directly, or `origin_bank ?? bank`.
+- **`bank_code`.** Never requested from the model. It is mapped deterministically from the 25 active banks
+  in Venezuela's official catalog, accepting common abbreviations (`BDV`, `BNC`, `BDT`, `BFC`, `BBVA`,
+  `Provincial`). `null` if the bank cannot be identified.
+- **`origin` / `origin_type`.** A receipt has an origin side (payer) and a destination side (recipient);
+  `origin` is only ever the payer. Some banks (e.g. Provincial) show neither the payer's account nor phone,
+  only their name: then `origin` is the name and `origin_type` is `"name"`. Map `origin` to a numeric field
+  such as `telefonoPagador` **only** when `origin_type === "phone"`.
+- **`origin_cedula` / `is_ubii`.** The Ubii wallet "lends" the *pago móvil*, so the origin phone/account it
+  shows changes between payments. In that case the payer's national ID (`origin_cedula`) is the stable
+  identity anchor.
 
 ---
 
-## Configuración (env)
+## Getting started
 
-| Var | Descripción |
+Requirements: **Node.js ≥ 20** and a **Google Gemini API key**.
+
+```bash
+npm install
+cp .env.example .env
+# fill in GEMINI_API_KEY and API_KEY; generate an API_KEY with:
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+
+npm run start:dev      # watch mode
+# or
+npm run build && npm run start:prod
+```
+
+Then open `http://localhost:3000/api/docs`, authorize with your `API_KEY`, and try `POST /v1/extract`.
+
+The service is stateless and scales horizontally. It is meant to be deployed as a container (e.g. on
+Railway) with `GET /health` as the healthcheck.
+
+### Scripts
+
+| Command | What it does |
 |---|---|
-| `PORT` | Puerto HTTP |
-| `OCR_PROVIDER` | `claude` \| `gemini` \| `tesseract` |
-| `OCR_MODEL` | id de modelo (ej. `claude-haiku-4-5`) |
-| `ANTHROPIC_API_KEY` | clave Claude |
-| `GEMINI_API_KEY` | clave Gemini |
-| `API_KEYS` | lista de claves de clientes (auth `x-api-key`) |
-| `MAX_IMAGE_MB` | tamaño máximo de imagen |
-| `IMAGE_MAX_EDGE_PX` | borde largo máximo tras reescalado |
-| `THROTTLE_TTL` / `THROTTLE_LIMIT` | rate limit |
-| `DATABASE_URL` | opcional (auditoría Prisma) |
+| `npm run start:dev` | Run with hot reload |
+| `npm run build` / `npm run start:prod` | Compile and run the production build |
+| `npm run lint` / `npm run format` | ESLint (with `--fix`) / Prettier |
+| `npm run test:dates` | Unit checks for the day-first date parser (no network) |
+| `npm run test:banks` | Unit checks for the bank name → code mapper (no network) |
+| `npm run eval` | Field-level evaluation against real receipts (local, see below) |
+| `npm run eval:origin` | Origin-detection smoke test against real receipts |
+| `npm run eval:add -- <file>` | Register a misread receipt as a regression case |
+| `npx ts-node scripts/cost-from-logs.ts <logs.txt>` | Compute real OCR cost from service logs |
 
 ---
 
-## Seguridad y operación
+## Configuration
 
-- **Auth por `x-api-key`** por cliente (patrón de `ocr-col`), **rate limit** (NestJS Throttler).
-- **No loguear imágenes**; sí loguear meta (proveedor, tokens, costo estimado, confidence, latencia).
-- Secrets solo en env / secrets manager. CORS restringido a orígenes conocidos.
-- Privacidad: la imagen se envía al proveedor del LLM para OCR (mismo modelo de confianza que CO ya usa hoy con el webhook n8n de Forttu).
+All configuration comes from environment variables (see `.env.example`).
 
----
-
-## Relación con servicios existentes
-
-- **`bank_scraping-main`** (FastAPI): valida por scraping — **verdad autoritativa**. No cambia; sigue recibiendo la referencia (ahora leída por OCR en vez de tipeada).
-- **`ocr-col`** (NestJS + Tesseract): OCR de Colombia con parser por-recibo. Este servicio lo **generaliza** con proveedor Vision-LLM. Decisión: **(a)** servicio nuevo (elegido) y migrar CO luego, o **(b)** evolucionar `ocr-col`. Se reutilizan `ApiKeyGuard`/Throttler/parsers de `ocr-col` como referencia.
-- **Torneo Mental** (Next.js + Supabase): cliente delgado. La edge function sube la imagen a `recharge-proofs`, llama `POST /v1/extract`, toma `reference` y la mete al flujo existente (`enqueue_recharge_validation` → scraper). **El money-path no se toca.**
-
----
-
-## Integración en Torneo Mental VE (flujo automático, como CO)
-
-- Al **elegir la captura** (rama `bank-automation`/VE), el cliente la sube y llama a la edge function `extract-payment-reference`, que reenvía al microservicio.
-- `legible:true` ⇒ se envía **sin tipear** (se prellenan los 6 dígitos internamente); confirmación sutil "Comprobante leído ✓".
-- `legible:false`/error ⇒ **red de seguridad**: se revela el input manual de 6 dígitos (para no dejar al usuario sin poder recargar).
-- Submit llama al **mismo** `enqueue_recharge_validation` de hoy. Antes de tocar el front, **leer `node_modules/next/dist/docs/`** (regla de AGENTS.md del repo Torneo Mental).
+| Variable | Default | Description |
+|---|---|---|
+| `PORT` | `3000` | HTTP port |
+| `API_KEY` | — | **Required.** Clients must send it as `x-api-key`. The server refuses to start without it |
+| `OCR_PROVIDER` | `gemini` | OCR provider (only `gemini` is implemented) |
+| `OCR_MODEL` | `gemini-flash-lite-latest` | Model id. Flash-Lite is the cheapest and fastest (~1 s) |
+| `GEMINI_API_KEY` | — | Google Gemini API key. Without it `/v1/extract` returns 503 |
+| `OCR_TIMEOUT_MS` | `30000` | Hard timeout **per attempt** for the model call |
+| `OCR_MAX_ATTEMPTS` | `2` | Total attempts on transient errors (timeout, 429, 5xx). `1` = no retry |
+| `OCR_RETRY_BACKOFF_MS` | `400` | Base backoff between retries (grows linearly per attempt) |
+| `OCR_THINKING_LEVEL` | — | Only for Gemini 3 models (`low` \| `high`); leave empty for Flash-Lite |
+| `OCR_DATE_MAX_AGE_DAYS` | `30` | Receipt dates in the future or older than this become `null`. `0` disables the check |
+| `MAX_IMAGE_MB` | `10` | Maximum upload size |
+| `IMAGE_MAX_EDGE_PX` | `1500` | Longest image edge after downscaling (fewer tokens, same legibility) |
 
 ---
 
-## Fases
+## Evaluation and regression testing
 
-1. **Scaffold del servicio**: NestJS + TS, `POST /v1/extract`, `GET /health`, `ApiKeyGuard`, Throttler, `ImagePipe` (sharp), `OcrProvider` + `ClaudeVisionProvider` + `GeminiVisionProvider`, PromptRegistry (`ve_pago_movil`), Dockerfile, deploy Railway.
-2. **Bake-off de precisión**: harness con 15-20 capturas reales por banco → comparar `reference` (últimos 6) vs verdad conocida (usar `payment_info->bank->referencia` de recargas auto-aprobadas históricas) → fijar `OCR_PROVIDER` default.
-3. **Integrar VE**: edge function `extract-payment-reference` (cliente del servicio) + cambio de UX en `recharge-request-dialog.tsx` (automático + fallback). Money-path intacto.
-4. **Extender**: CO (reemplazar/complementar Forttu) y futuros proyectos, agregando plantillas.
+There is no self-learning model here: continuous fine-tuning on payment data is expensive, hard to audit
+and prone to silent regressions. Instead, quality improves through a **data loop**: every misread receipt
+becomes a regression case, per-field accuracy is measured, and the **prompt**
+(`src/extract/prompt/prompt.registry.ts`) is iterated against it.
 
----
+Real receipts (`bancos/`) and their expected values (`scripts/eval-expected.json`) contain personal data
+(names, national IDs, phone numbers), so **both are git-ignored** and live only on the developer's machine.
+The scripts themselves are versioned.
 
-## Verificación (end-to-end)
+Two harnesses, at different depths:
 
-1. **Servicio aislado**: `docker run` local → `curl -F image=@captura.jpg -H "x-api-key: …" .../v1/extract?template=ve_pago_movil` con 4-5 bancos → confirmar `full_reference` y que los **últimos 6 coinciden** con la referencia real del banco; una imagen ilegible ⇒ `legible:false`.
-2. **Cruce contra verdad**: para un par de capturas, verificar el match por sufijo contra data bancaria histórica.
-3. **Bake-off**: correr el harness de la fase 2 y comparar Haiku vs Gemini Flash-Lite (precisión, latencia, costo).
-4. **Integración VE (local)**: app en local, modo VE, seleccionar captura → "leído ✓" → enviar sin tipear → confirmar que `enqueue_recharge_validation` recibe la referencia correcta y entra a `validating`.
-5. **Fallback**: forzar `legible:false` (imagen borrosa) → aparece input manual y el envío a mano sigue funcionando.
-6. **Métrica objetivo**: tras desplegar, medir la caída de `bank_api_error_404` sobre el total (query de `payment_info->>'fallback_reason'`).
+- **`npm run eval:origin`** — versioned smoke test with **no PII**: checks only origin flags
+  (`origin_type`, presence of `origin` / `origin_bank`) with expectations hard-coded in the script.
+- **`npm run eval`** — **field-level** evaluation: compares reference, amount, date, national ID, `is_ubii`,
+  etc. against `scripts/eval-expected.json`, with normalization and tolerances (ID without dots/dashes,
+  amount ±0.01). It prints **accuracy per field, worst first**, showing where the prompt needs work.
 
----
+### Capturing a failed case
 
-## Evaluación y casos fallidos
+1. Save the misread screenshot in `bancos/` (e.g. `bancos/banesco-new.jpeg`).
+2. `npm run eval:add -- banesco-new.jpeg` — runs the real extraction and seeds an entry in
+   `scripts/eval-expected.json` with today's output, marked `"_verify"`.
+3. Open the JSON, **fix the wrong fields by hand** (that is the ground truth) and remove `_verify`.
+4. `npm run eval` — the case is now a permanent regression test.
 
-No hay un "modelo que aprende solo" (fine-tuning continuo): en pagos eso es caro, difícil de
-auditar y propenso a regresiones silenciosas. El equivalente que **sí** mejora resultados es un
-ciclo de datos: capturar cada lectura equivocada como caso de regresión, medir precisión por
-campo y usar eso para iterar el **prompt** (`prompt.registry.ts`), no para reentrenar.
-
-Las capturas reales (`bancos/`) y sus valores esperados (`scripts/eval-expected.json`) contienen
-PII → **ambos están gitignoreados**; viven solo en tu disco. Los scripts sí se versionan.
-
-**Dos harness, distinta profundidad:**
-
-- `npm run eval:origin` — smoke test **versionado, sin PII**: solo flags de origen
-  (`origin_type`, presencia de `origin`/`origin_bank`) con esperados hardcodeados en el script.
-- `npm run eval` — evaluación **field-level, local**: compara campo por campo (reference, amount,
-  date, cédula, `is_ubii`…) contra `scripts/eval-expected.json`, con tolerancias y normalización
-  (cédula sin puntos/guiones, amount ±0.01). Imprime **precisión por campo** (peores primero) →
-  te dice dónde está flojo el modelo y dónde tocar el prompt.
-
-**Loop de captura de un caso fallido** (cuando ves una lectura mala en producción):
-
-1. Guardá la captura en `bancos/` (ej. `bancos/banesco-nuevo.jpeg`).
-2. `npm run eval:add -- banesco-nuevo.jpeg` → corre la extracción real y siembra una entrada en
-   `scripts/eval-expected.json` con lo que el modelo leyó hoy, marcada `"_verify"`.
-3. Abrí el JSON, **corregí a mano** los campos equivocados (esa es la "verdad") y borrá `_verify`.
-4. `npm run eval` → el caso queda como test de regresión permanente.
-
-Solo declarás en el JSON los campos que querés asegurar; los ausentes no se evalúan. La verdad de
-`reference` además es verificable río abajo: la conciliación (API BDV) confirma el match por sufijo.
+Only the fields you declare are evaluated. The ground truth for `reference` can also be confirmed
+downstream: the bank conciliation confirms (or not) the suffix match.
 
 ---
 
-## Riesgos
+## Cost
 
-- **Mala lectura del OCR**: acotada — degrada a manual como hoy; el scraper es la red real.
-- **Latencia** en el select (~1-3s): mostrar "leyendo…", 1 llamada por archivo (debounce).
-- **Dependencia de proveedor externo**: la interfaz `OcrProvider` permite cambiar/fallback (incluye Tesseract offline).
-- **Costo**: trivial (ver tabla); reescalado con `sharp` lo minimiza.
+Each extraction sends one downscaled image plus a prompt (≈2k input tokens) and receives a short JSON
+response. With Gemini Flash-Lite that is **a fraction of a US cent per receipt** — a few dollars a month for
+thousands of receipts. The deciding factor when choosing a model is **accuracy on Venezuelan receipts**, not
+price. Downscaling with `sharp` keeps token usage low regardless of the provider.
+
+Every request logs provider, model, template, latency, legibility and the provider's token usage;
+`scripts/cost-from-logs.ts` turns those logs into the actual cost (update the prices in the script to the
+provider's current rates).
 
 ---
 
-## Fuera de alcance (por ahora)
+## Security and privacy
 
-- Migrar CO fuera de Forttu (fase posterior).
-- Ampliar la ventana de reintentos del scraper (plan anterior, revertido) — complementario, no aquí.
-- Persistencia/auditoría con Prisma (opcional; se puede añadir en fase 1.5).
+- **Mandatory auth.** `POST /v1/extract` requires `x-api-key`, compared in constant time. The server does
+  not start without `API_KEY`, so it can never be deployed open by accident.
+- **Hardened HTTP.** `helmet` headers and strict DTO validation (unknown query params are rejected).
+- **No image logging.** Only metadata is logged (provider, model, latency, legibility, token usage).
+- **Stateless.** Images and extracted data are not stored by this service.
+- **Third-party processing.** The image is sent to the LLM provider (Google Gemini) for OCR. Make sure this is
+  acceptable under your privacy policy.
+- **Secrets** live only in environment variables / a secrets manager. Test receipts with real personal data
+  are git-ignored.
+
+---
+
+## Integrating it in a client project
+
+The service is a thin dependency: the money path of the client does not change.
+
+1. When the customer selects their receipt, the client (ideally a server-side function, so the API key is
+   never exposed to the browser) uploads it to `POST /v1/extract`.
+2. **`legible: true`** ⇒ use `reference` (and optionally `amount`, `date`, `bank_code`, `origin`…) to query
+   the bank — the customer doesn't type anything. Show a subtle "Receipt read ✓".
+3. **`legible: false` or an error** ⇒ show the manual reference input as a safety net, so the customer can
+   still complete the payment.
+4. Either way, the payment is submitted to the **same** validation flow as before (bank scraper /
+   conciliation API). If the lookup fails, it goes to manual review as it always did.
+
+Success metric: the drop in "reference not found at the bank" errors over total payments after rollout.
+
+---
+
+## Roadmap
+
+- [x] `POST /v1/extract` + `GET /health`, API-key auth, image normalization, Swagger
+- [x] Gemini Vision provider with structured output, timeouts and retries
+- [x] Venezuelan *pago móvil* template: payer origin, national ID, Ubii detection
+- [x] Official bank code mapping and day-first date parsing
+- [x] Evaluation harnesses and regression-case capture
+- [ ] Additional providers (Claude, OpenAI, offline Tesseract fallback) selectable via `OCR_PROVIDER`
+- [ ] Rate limiting (NestJS Throttler) and multiple client API keys
+- [ ] Dockerfile + Railway deployment config
+- [ ] Templates for other countries (e.g. Colombia: Nequi, Bancolombia)
+- [ ] Optional audit log of extractions (metadata, tokens, cost, confidence)
